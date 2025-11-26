@@ -12,3 +12,4 @@ cd "$(dirname "$0")"
 # 실시간 로그 보기
 tail -f server.log | grep --line-buffered -E "DEBUG|ERROR|WARNING|광공업|수출|고용률|소비자물가|시트|추출|요약" || tail -f server.log
 
+

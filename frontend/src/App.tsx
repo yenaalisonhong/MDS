@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import FileUpload from './components/FileUpload'
 import RegionalSummaryTable from './components/RegionalSummaryTable'
+import RegionalComparisonCharts from './components/RegionalComparisonCharts'
 import { AppState, RegionalSummaryResponse, ExcelStructureAnalysis } from './types'
 import './App.css'
 
@@ -18,6 +19,8 @@ function App() {
   
   const [excelStructure, setExcelStructure] = useState<ExcelStructureAnalysis | null>(null)
   const [isAnalyzing, setIsAnalyzing] = useState(false)
+  const [isGeneratingMarkdown, setIsGeneratingMarkdown] = useState(false)
+  const [generatedMarkdown, setGeneratedMarkdown] = useState<{content: string, filename: string} | null>(null)
 
   const handleFileUpload = async (file: File) => {
     setAppState(prev => ({ ...prev, file, isUploading: true, error: null }))
@@ -128,13 +131,80 @@ function App() {
       regionalSummary: null,
       error: null,
     })
+    setGeneratedMarkdown(null)
+    setExcelStructure(null)
+  }
+
+  const handleGenerateMarkdown = async () => {
+    if (!appState.file) {
+      alert('먼저 엑셀 파일을 업로드해주세요.')
+      return
+    }
+
+    setIsGeneratingMarkdown(true)
+    setGeneratedMarkdown(null)
+
+    try {
+      const formData = new FormData()
+      formData.append('file', appState.file)
+
+      const response = await fetch('/api/generate-markdown', {
+        method: 'POST',
+        body: formData,
+      })
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ detail: '마크다운 생성에 실패했습니다.' }))
+        throw new Error(errorData.detail || '마크다운 생성에 실패했습니다.')
+      }
+
+      const result = await response.json()
+      
+      if (result.success && result.markdown) {
+        setGeneratedMarkdown({
+          content: result.markdown,
+          filename: result.filename || '보도자료_생성.md'
+        })
+      } else {
+        throw new Error('마크다운 생성에 실패했습니다.')
+      }
+    } catch (error) {
+      console.error('마크다운 생성 오류:', error)
+      setAppState(prev => ({
+        ...prev,
+        error: error instanceof Error ? error.message : '마크다운 생성 중 오류가 발생했습니다.'
+      }))
+    } finally {
+      setIsGeneratingMarkdown(false)
+    }
+  }
+
+  const handleDownloadMarkdown = () => {
+    if (!generatedMarkdown) {
+      return
+    }
+
+    const blob = new Blob([generatedMarkdown.content], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = generatedMarkdown.filename
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
   }
 
   return (
     <div className="app">
       <header className="app-header">
-        <h1>통계청 데이터 분석 도구</h1>
-        <p>엑셀 파일을 업로드하여 데이터를 분석하고 보도자료를 생성하세요</p>
+        <div className="header-content">
+          <img src="/logo.png" alt="국가데이터처 로고" className="logo" />
+          <div className="header-text">
+            <h1>지역경제동향 보도자료 자동생성 프로그램</h1>
+            <p>엑셀 파일을 업로드하여 데이터를 분석하고 보도자료를 생성하세요</p>
+          </div>
+        </div>
       </header>
 
       <main className="app-main">
@@ -147,24 +217,24 @@ function App() {
             />
             
             {isAnalyzing && (
-              <div style={{ marginTop: '2rem', padding: '1rem', backgroundColor: '#f0f8ff', borderRadius: '8px', textAlign: 'center' }}>
+              <div className="analyzing-status">
                 <p>엑셀 파일 구조를 분석하고 있습니다...</p>
               </div>
             )}
             
             {excelStructure && excelStructure.success && (
-              <div style={{ marginTop: '2rem', padding: '1.5rem', backgroundColor: 'white', borderRadius: '8px', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }}>
-                <h2 style={{ fontSize: '1.3rem', marginBottom: '1rem', color: '#333' }}>📊 엑셀 파일 분석 결과</h2>
+              <div className="analysis-result-container">
+                <h2>📊 엑셀 파일 분석 결과</h2>
                 <div style={{ marginBottom: '1rem' }}>
                   <p><strong>파일명:</strong> {excelStructure.analysis.filename}</p>
                   <p><strong>전체 시트 수:</strong> {excelStructure.analysis.total_sheets}개</p>
                 </div>
                 
-                <div style={{ marginTop: '1.5rem' }}>
-                  <h3 style={{ fontSize: '1.1rem', marginBottom: '0.5rem', color: '#0066cc' }}>✅ 추출 가능한 지표 ({excelStructure.analysis.matched_indicators.length}개)</h3>
-                  <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+                <div className="matched-indicators">
+                  <h3>✅ 추출 가능한 지표 ({excelStructure.analysis.matched_indicators.length}개)</h3>
+                  <ul>
                     {excelStructure.analysis.matched_indicators.map((item, idx) => (
-                      <li key={idx} style={{ padding: '0.5rem', marginBottom: '0.5rem', backgroundColor: '#e8f5e9', borderRadius: '4px' }}>
+                      <li key={idx}>
                         <strong>{item.indicator}</strong> → 시트: <code>{item.sheet_name}</code>
                       </li>
                     ))}
@@ -172,20 +242,18 @@ function App() {
                 </div>
                 
                 {excelStructure.analysis.unmatched_sheets.length > 0 && (
-                  <div style={{ marginTop: '1.5rem' }}>
-                    <h3 style={{ fontSize: '1.1rem', marginBottom: '0.5rem', color: '#999' }}>📋 기타 시트 ({excelStructure.analysis.unmatched_sheets.length}개)</h3>
-                    <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+                  <div className="unmatched-sheets">
+                    <h3>📋 기타 시트 ({excelStructure.analysis.unmatched_sheets.length}개)</h3>
+                    <ul>
                       {excelStructure.analysis.unmatched_sheets.map((sheet, idx) => (
-                        <li key={idx} style={{ padding: '0.5rem', marginBottom: '0.25rem', backgroundColor: '#f5f5f5', borderRadius: '4px', fontSize: '0.9rem' }}>
-                          {sheet}
-                        </li>
+                        <li key={idx}>{sheet}</li>
                       ))}
                     </ul>
                   </div>
                 )}
                 
-                <div style={{ marginTop: '1.5rem', padding: '1rem', backgroundColor: '#fff3cd', borderRadius: '4px', border: '1px solid #ffc107' }}>
-                  <p style={{ margin: 0, fontSize: '0.9rem' }}>
+                <div className="analysis-info-box">
+                  <p>
                     <strong>💡 추출될 데이터:</strong> 위 {excelStructure.analysis.matched_indicators.length}개 지표의 지역별 전년동분기대비 변화율이 계산되어 표시됩니다.
                   </p>
                 </div>
@@ -198,32 +266,53 @@ function App() {
               <div className="regional-summary-container">
                 <div className="results-header">
                   <h2>지역경제동향 요약</h2>
-                  <button onClick={handleReset} className="reset-button">
-                    새 파일 업로드
-                  </button>
+                  <div className="button-group">
+                    <button 
+                      onClick={handleGenerateMarkdown} 
+                      className="reset-button primary-button"
+                      disabled={isGeneratingMarkdown}
+                    >
+                      {isGeneratingMarkdown ? '마크다운 생성 중...' : '보도자료 마크다운 생성'}
+                    </button>
+                    {generatedMarkdown && (
+                      <button 
+                        onClick={handleDownloadMarkdown} 
+                        className="reset-button secondary-button"
+                      >
+                        마크다운 다운로드
+                      </button>
+                    )}
+                    <button onClick={handleReset} className="reset-button outline-button">
+                      새 파일 업로드
+                    </button>
+                  </div>
                 </div>
                 <RegionalSummaryTable data={appState.regionalSummary} />
+                <RegionalComparisonCharts data={appState.regionalSummary} />
+                {generatedMarkdown && (
+                  <div className="markdown-success-box">
+                    <h3>✅ 마크다운 파일이 생성되었습니다</h3>
+                    <p>
+                      파일명: <strong>{generatedMarkdown.filename}</strong>
+                    </p>
+                    <p style={{ margin: 0, fontSize: '0.9rem' }}>
+                      위의 "마크다운 다운로드" 버튼을 클릭하여 파일을 다운로드하세요.
+                    </p>
+                  </div>
+                )}
               </div>
             )}
 
             {!appState.regionalSummary && appState.error && (
-              <div className="error-container" style={{ padding: '2rem', textAlign: 'center' }}>
-                <h2 style={{ color: '#d32f2f', marginBottom: '1rem' }}>오류 발생</h2>
-                <p style={{ marginBottom: '2rem', color: '#666' }}>{appState.error}</p>
-                <button onClick={handleReset} className="reset-button" style={{ 
-                  padding: '0.75rem 1.5rem',
-                  backgroundColor: '#0066cc',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '4px',
-                  cursor: 'pointer',
-                  fontSize: '1rem'
-                }}>
+              <div className="error-container">
+                <h2>오류 발생</h2>
+                <p>{appState.error}</p>
+                <button onClick={handleReset} className="reset-button primary-button">
                   다시 시도
                 </button>
-                <div style={{ marginTop: '2rem', padding: '1rem', backgroundColor: '#f5f5f5', borderRadius: '4px', textAlign: 'left' }}>
-                  <h3 style={{ fontSize: '0.9rem', marginBottom: '0.5rem' }}>확인 사항:</h3>
-                  <ul style={{ fontSize: '0.85rem', color: '#666', margin: 0, paddingLeft: '1.5rem' }}>
+                <div className="error-help-box">
+                  <h3>확인 사항:</h3>
+                  <ul>
                     <li>백엔드 서버가 포트 8000에서 실행 중인지 확인하세요</li>
                     <li>엑셀 파일에 각 지표별 시트(광공업생산, 서비스업생산, 소매판매, 수출, 고용률, 소비자물가)가 있는지 확인하세요</li>
                     <li>각 시트에 지역별 데이터가 올바르게 입력되어 있는지 확인하세요</li>

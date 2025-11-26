@@ -6,6 +6,7 @@ from typing import List, Dict, Any, Optional, Tuple
 import io
 import json
 import re
+import os
 from datetime import datetime, timedelta
 from dateutil.relativedelta import relativedelta
 from pathlib import Path
@@ -3647,6 +3648,424 @@ async def extract_regional_summary(file: UploadFile = File(...)):
             
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"엑셀 파일을 읽을 수 없습니다: {str(e)}")
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        print(f"DEBUG: 예상치 못한 오류 발생: {str(e)}")
+        print(f"DEBUG: 트레이스백:\n{traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail=f"서버 오류: {str(e)}")
+
+
+def format_number(value: Optional[float], is_percentage_point: bool = False) -> str:
+    """숫자를 마크다운 형식으로 포맷팅합니다."""
+    if value is None:
+        return "-"
+    
+    if is_percentage_point:
+        # 고용률은 %p 단위
+        return f"{value:.1f}%p" if value >= 0 else f"{value:.1f}%p"
+    else:
+        # 일반 퍼센트는 % 단위
+        return f"{value:.1f}%" if value >= 0 else f"{value:.1f}%"
+
+
+def format_number_simple(value: Optional[float]) -> str:
+    """숫자를 간단한 형식으로 포맷팅합니다 (부호 포함)."""
+    if value is None:
+        return "-"
+    return f"{value:.1f}" if value >= 0 else f"{value:.1f}"
+
+def format_number_for_table(value: Optional[float], is_percentage_point: bool = False) -> str:
+    """표 형식에서 사용할 숫자 포맷팅 (고용률은 %p, 나머지는 일반 숫자)."""
+    if value is None:
+        return "-"
+    if is_percentage_point:
+        return f"{value:.1f}"  # 표에서는 %p 표시 없이 숫자만
+    return f"{value:.1f}" if value >= 0 else f"{value:.1f}"
+
+
+def generate_markdown_from_excel(
+    all_regional_data: Dict[str, Dict[str, float]],
+    template_path: str = "2025년_3분기_지역경제동향_보도자료_parsed_cleaned.md"
+) -> str:
+    """
+    엑셀 데이터를 기반으로 마크다운 파일을 생성합니다.
+    
+    Args:
+        all_regional_data: 지표별 지역별 데이터
+            {
+                '광공업생산': {'서울': -8.6, '부산': -2.1, ..., '전국': 5.8},
+                '서비스업생산': {...},
+                ...
+            }
+        template_path: 템플릿 파일 경로
+    
+    Returns:
+        생성된 마크다운 내용
+    """
+    import os
+    
+    # 템플릿 파일 읽기
+    if not os.path.exists(template_path):
+        # 상대 경로로 시도
+        template_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), template_path)
+    
+    if not os.path.exists(template_path):
+        raise FileNotFoundError(f"템플릿 파일을 찾을 수 없습니다: {template_path}")
+    
+    with open(template_path, 'r', encoding='utf-8') as f:
+        template_content = f.read()
+    
+    # 지역명 매핑 (표 형식에서 사용)
+    region_order = ['서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종',
+                    '경기', '강원', '충북', '충남', '전북', '전남', '경북', '경남', '제주']
+    
+    # 지표 매핑
+    indicator_map = {
+        '광공업생산': 'manufacturing',
+        '서비스업생산': 'service',
+        '소매판매': 'retail',
+        '수출': 'export',
+        '고용률': 'employment',
+        '소비자물가': 'price'
+    }
+    
+    # 1. 요약 섹션의 숫자 교체
+    # 각 지표별로 요약 텍스트 생성 및 교체
+    for indicator_name, indicator_key in indicator_map.items():
+        data = all_regional_data.get(indicator_name, {})
+        if not data:
+            continue
+        
+        # 증가 지역과 감소 지역 분리
+        increase_regions = []
+        decrease_regions = []
+        
+        for region in region_order:
+            value = data.get(region)
+            if value is not None:
+                if value > 0:
+                    increase_regions.append((region, value))
+                elif value < 0:
+                    decrease_regions.append((region, abs(value)))
+        
+        # 상위 2개 지역 선택
+        increase_regions.sort(key=lambda x: x[1], reverse=True)
+        decrease_regions.sort(key=lambda x: x[1], reverse=True)
+        
+        # 전국 데이터
+        national_value = data.get('전국')
+        
+        # 요약 텍스트 패턴 찾기 및 교체
+        # 고용률은 "상승/하락"과 "%p" 사용, 나머지는 "증가/감소"와 "%" 사용
+        is_employment = (indicator_name == '고용률')
+        unit = "%p" if is_employment else "%"
+        direction_up = "상승" if is_employment else "증가"
+        direction_down = "하락" if is_employment else "감소"
+        
+        # 요약 섹션에서 해당 지표의 전체 라인 찾기
+        # 예: "• 광공업생산은 충북(19.1%), 경기(15.9%) 등 10개 시도에서 전년동분기대비 증가, 서울(-8.6%), 전남(-5.4%) 등 7개 시도는 감소[전국: 5.8%]"
+        summary_line_pattern = rf"([•◦])\s*({indicator_name}[은는])([^•]*?)(\[전국:[^\]]+\])"
+        
+        def replace_summary_line(match):
+            bullet = match.group(1)
+            prefix = match.group(2)
+            middle = match.group(3)
+            
+            # 증가 지역 텍스트 생성
+            increase_text = ""
+            if increase_regions:
+                top2 = increase_regions[:2]
+                increase_text = f"{top2[0][0]}({format_number_simple(top2[0][1])}{unit})"
+                if len(top2) > 1:
+                    increase_text += f", {top2[1][0]}({format_number_simple(top2[1][1])}{unit})"
+                increase_count = len([r for r in region_order if data.get(r, 0) > 0])
+                increase_text += f" 등 {increase_count}개 시도에서 전년동분기대비 {direction_up}"
+            
+            # 감소 지역 텍스트 생성
+            decrease_text = ""
+            if decrease_regions:
+                top2 = decrease_regions[:2]
+                decrease_text = f", {top2[0][0]}(-{format_number_simple(top2[0][1])}{unit})"
+                if len(top2) > 1:
+                    decrease_text += f", {top2[1][0]}(-{format_number_simple(top2[1][1])}{unit})"
+                decrease_count = len([r for r in region_order if data.get(r, 0) < 0])
+                decrease_text += f" 등 {decrease_count}개 시도는 {direction_down}"
+            
+            # 전국 데이터
+            national_text = ""
+            if national_value is not None:
+                national_text = f"[전국: {format_number_simple(national_value)}{unit}]"
+            
+            new_text = f"{bullet} {prefix}{increase_text}{decrease_text}{national_text}"
+            return new_text
+        
+        # 요약 섹션에서 해당 지표 텍스트 교체
+        template_content = re.sub(summary_line_pattern, replace_summary_line, template_content)
+        
+        # 전국 데이터만 별도로 교체 (위에서 교체되지 않은 경우)
+        if national_value is not None:
+            pattern_national = rf"\[전국:\s*([-\d.]+)%?p?\]"
+            # 해당 지표 섹션에서만 교체
+            indicator_section_pattern = rf"({indicator_name}[은는][^\[]*?)\[전국:\s*[-\d.]+%?p?\]"
+            def replace_national_only(match):
+                return match.group(1) + f"[전국: {format_number_simple(national_value)}{unit}]"
+            template_content = re.sub(indicator_section_pattern, replace_national_only, template_content)
+    
+    # 2. 표 형식의 숫자 교체
+    # 예: "서 울 -8.6 6.1 -2.7 -2.8 0.5 1.9"
+    # 지역명 매핑 (표 형식의 공백 포함 지역명 -> 실제 지역명)
+    region_name_mapping = {
+        '서 울': '서울',
+        '부 산': '부산',
+        '대 구': '대구',
+        '인 천': '인천',
+        '광 주': '광주',
+        '대 전': '대전',
+        '울 산': '울산',
+        '세 종': '세종',
+        '경 기': '경기',
+        '강 원': '강원',
+        '충 북': '충북',
+        '충 남': '충남',
+        '전 북': '전북',
+        '전 남': '전남',
+        '경 북': '경북',
+        '경 남': '경남',
+        '제 주': '제주',
+        '전 국': '전국'
+    }
+    
+    # 표 섹션 찾기
+    table_start_pattern = r"<[^>]*주요 지역경제 지표[^>]*>"
+    table_end_pattern = r"- \d+ -"
+    
+    # 표 섹션 추출
+    table_match = re.search(table_start_pattern + r".*?" + table_end_pattern, template_content, re.DOTALL)
+    if table_match:
+        table_section = table_match.group(0)
+        table_lines = table_section.split('\n')
+        
+        # 각 행 교체
+        new_table_lines = []
+        for line in table_lines:
+            # 지역명 행인지 확인
+            for region_display, region_key in region_name_mapping.items():
+                if line.strip().startswith(region_display):
+                    # 숫자 부분 교체
+                    values = []
+                    for indicator_name in ['광공업생산', '서비스업생산', '소매판매', '수출', '고용률', '소비자물가']:
+                        data = all_regional_data.get(indicator_name, {})
+                        value = data.get(region_key)
+                        is_pp = (indicator_name == '고용률')
+                        if value is not None:
+                            values.append(format_number_for_table(value, is_pp))
+                        else:
+                            values.append("-")
+                    
+                    # 원본 형식 유지 (공백 포함)
+                    new_line = f"{region_display} {' '.join(values)}"
+                    new_table_lines.append(new_line)
+                    break
+            else:
+                # 지역명 행이 아니면 그대로 유지
+                new_table_lines.append(line)
+        
+        # 교체된 표 섹션으로 대체
+        new_table_section = '\n'.join(new_table_lines)
+        template_content = template_content.replace(table_section, new_table_section)
+    
+    # 3. 각 부문별 상세 설명의 숫자 교체
+    # 예: "전년동분기대비 5.8% 증가"
+    for indicator_name, indicator_key in indicator_map.items():
+        data = all_regional_data.get(indicator_name, {})
+        national_value = data.get('전국')
+        
+        if national_value is not None:
+            # "전년동분기대비 X.X% 증가/감소" 패턴 교체
+            pattern_detail = rf"전년동분기대비\s+([-\d.]+)%\s+(증가|감소)"
+            def replace_detail(match):
+                direction = "증가" if national_value > 0 else "감소"
+                return f"전년동분기대비 {format_number_simple(abs(national_value))}% {direction}"
+            
+            # 해당 지표 섹션에서만 교체
+            if indicator_name == '광공업생산':
+                section_pattern = r"(생산\s*•\s*\(광공업생산\)[^•]*?전년동분기대비\s+)[-\d.]+(%\s+증가)"
+                template_content = re.sub(
+                    section_pattern,
+                    lambda m: f"{m.group(1)}{format_number_simple(abs(national_value))}% 증가",
+                    template_content
+                )
+            elif indicator_name == '서비스업생산':
+                section_pattern = r"(•\s*\(서비스업생산\)[^•]*?전년동분기대비\s+)[-\d.]+(%\s+증가)"
+                template_content = re.sub(
+                    section_pattern,
+                    lambda m: f"{m.group(1)}{format_number_simple(abs(national_value))}% 증가",
+                    template_content
+                )
+            elif indicator_name == '소매판매':
+                section_pattern = r"(소비\s*•\s*\(소매판매\)[^•]*?전년동분기대비\s+)[-\d.]+(%\s+증가)"
+                template_content = re.sub(
+                    section_pattern,
+                    lambda m: f"{m.group(1)}{format_number_simple(abs(national_value))}% 증가",
+                    template_content
+                )
+    
+    # 4. 그래프 데이터 교체 (간단한 형식)
+    # 예: "전국 5.8" -> 실제 데이터로 교체
+    for indicator_name in ['광공업생산', '서비스업생산', '소매판매', '수출', '고용률', '소비자물가']:
+        data = all_regional_data.get(indicator_name, {})
+        
+        # 그래프 섹션 찾기
+        graph_section_pattern = rf"<[^>]*{indicator_name}[^>]*>.*?전국\s+([-\d.]+)"
+        def replace_graph_national(match):
+            national_value = data.get('전국')
+            if national_value is not None:
+                return match.group(0).replace(match.group(1), format_number_simple(national_value))
+            return match.group(0)
+        
+        template_content = re.sub(graph_section_pattern, replace_graph_national, template_content, flags=re.DOTALL)
+        
+        # 지역별 그래프 데이터 교체
+        for region in region_order:
+            value = data.get(region)
+            if value is not None:
+                pattern_region_graph = rf"{region}\s+([-\d.]+)"
+                template_content = re.sub(
+                    pattern_region_graph,
+                    lambda m: f"{region} {format_number_simple(value)}" if m.group(0).startswith(region) else m.group(0),
+                    template_content,
+                    count=1
+                )
+    
+    return template_content
+
+
+@app.post("/api/generate-markdown")
+async def generate_markdown(file: UploadFile = File(...)):
+    """
+    엑셀 파일을 업로드하여 마크다운 파일을 생성합니다.
+    
+    엑셀 파일에서 지역경제동향 데이터를 추출하고,
+    템플릿 파일의 숫자를 실제 데이터로 교체하여 마크다운 파일을 생성합니다.
+    
+    Returns:
+        {
+            'success': bool,
+            'markdown': str,  # 생성된 마크다운 내용
+            'filename': str   # 다운로드할 파일명
+        }
+    """
+    try:
+        if not file.filename:
+            raise HTTPException(status_code=400, detail="파일명이 없습니다.")
+        
+        if not (file.filename.endswith('.xlsx') or file.filename.endswith('.xls')):
+            raise HTTPException(status_code=400, detail="엑셀 파일(.xlsx, .xls)만 업로드할 수 있습니다.")
+        
+        # 파일 읽기
+        contents = await file.read()
+        if len(contents) == 0:
+            raise HTTPException(status_code=400, detail="업로드된 파일이 비어있습니다.")
+        
+        # 엑셀 파일 파싱 및 데이터 추출 (기존 로직 재사용)
+        try:
+            print(f"DEBUG: 마크다운 생성 - 엑셀 파일 읽기 시작")
+            
+            if file.filename.endswith('.xls'):
+                try:
+                    excel_file = pd.ExcelFile(io.BytesIO(contents), engine='openpyxl')
+                except:
+                    try:
+                        excel_file = pd.ExcelFile(io.BytesIO(contents), engine='xlrd')
+                    except Exception as e:
+                        raise HTTPException(status_code=400, detail=f"엑셀 파일을 읽을 수 없습니다: {str(e)}")
+            else:
+                try:
+                    excel_file = pd.ExcelFile(io.BytesIO(contents), engine='openpyxl')
+                except Exception as e:
+                    raise HTTPException(status_code=400, detail=f"엑셀 파일을 읽을 수 없습니다: {str(e)}")
+            
+            sheet_names = excel_file.sheet_names
+            print(f"DEBUG: 시트 목록: {sheet_names}")
+            
+            # 모든 지표 데이터 추출
+            all_regional_data = {}
+            
+            for indicator_name, config in INDICATOR_CONFIG.items():
+                found_sheet = None
+                for sheet_name in sheet_names:
+                    keywords = config['sheet_keywords']
+                    for keyword in keywords:
+                        if keyword.lower() in sheet_name.lower() or sheet_name.lower() in keyword.lower():
+                            found_sheet = sheet_name
+                            break
+                    if found_sheet:
+                        break
+                
+                if found_sheet:
+                    try:
+                        df = pd.read_excel(io.BytesIO(contents), sheet_name=found_sheet, header=None, engine='openpyxl')
+                        df = df.dropna(how='all').dropna(axis=1, how='all')
+                        
+                        if df.empty:
+                            print(f"DEBUG: {indicator_name} 시트({found_sheet})가 비어있습니다.")
+                            continue
+                        
+                        print(f"DEBUG: {indicator_name} 시트({found_sheet}) 분석 시작")
+                        regional_data = extract_regional_data_improved(df, found_sheet, indicator_name, debug=False)
+                        
+                        if regional_data and len(regional_data) >= 3:
+                            all_regional_data[indicator_name] = regional_data
+                            print(f"DEBUG: ✅ {indicator_name} 데이터 추출 성공: {len(regional_data)}개 지역")
+                        else:
+                            print(f"DEBUG: ❌ {indicator_name} 데이터 추출 실패")
+                            all_regional_data[indicator_name] = {}
+                    except Exception as e:
+                        import traceback
+                        print(f"DEBUG: {indicator_name} 시트 처리 중 오류: {str(e)}")
+                        all_regional_data[indicator_name] = {}
+                        continue
+                else:
+                    print(f"DEBUG: {indicator_name} 시트를 찾을 수 없습니다.")
+                    all_regional_data[indicator_name] = {}
+            
+            # 최소한 하나의 지표라도 추출되었는지 확인
+            successful_indicators = [ind for ind, data in all_regional_data.items() if data and len(data) >= 3]
+            
+            if not successful_indicators:
+                raise HTTPException(status_code=400, detail="엑셀 파일에서 데이터를 추출할 수 없습니다. 시트명과 데이터 형식을 확인해주세요.")
+            
+            # 마크다운 생성
+            try:
+                markdown_content = generate_markdown_from_excel(all_regional_data)
+                
+                # 파일명 생성 (원본 파일명 기반)
+                base_name = os.path.splitext(file.filename)[0]
+                output_filename = f"{base_name}_보도자료_생성.md"
+                
+                return {
+                    "success": True,
+                    "markdown": markdown_content,
+                    "filename": output_filename
+                }
+            except FileNotFoundError as e:
+                raise HTTPException(status_code=500, detail=f"템플릿 파일을 찾을 수 없습니다: {str(e)}")
+            except Exception as e:
+                import traceback
+                print(f"DEBUG: 마크다운 생성 중 오류: {str(e)}")
+                print(f"DEBUG: 트레이스백:\n{traceback.format_exc()}")
+                raise HTTPException(status_code=500, detail=f"마크다운 생성 중 오류가 발생했습니다: {str(e)}")
+            
+        except HTTPException:
+            raise
+        except Exception as e:
+            import traceback
+            print(f"DEBUG: 예상치 못한 오류 발생: {str(e)}")
+            print(f"DEBUG: 트레이스백:\n{traceback.format_exc()}")
+            raise HTTPException(status_code=500, detail=f"서버 오류: {str(e)}")
     
     except HTTPException:
         raise

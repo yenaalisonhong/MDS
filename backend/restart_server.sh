@@ -23,3 +23,4 @@ echo "백엔드 서버가 시작되었습니다."
 echo "로그를 보려면: tail -f server.log"
 echo "프로세스 확인: lsof -ti:8000"
 
+

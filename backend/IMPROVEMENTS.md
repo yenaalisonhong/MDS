@@ -161,3 +161,4 @@ cd backend && python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 3. **에러 리포트**: 추출 실패 시 상세한 원인 제공
 4. **지표 추가**: 새로운 지표 추가 시 `INDICATOR_CONFIG`만 수정하면 됨
 
+
