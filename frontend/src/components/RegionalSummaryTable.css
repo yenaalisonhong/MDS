@@ -1,0 +1,118 @@
+.regional-summary-container {
+  margin: 2rem 0;
+  padding: 1.5rem;
+  background: white;
+  border-radius: 8px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.regional-summary-title {
+  font-size: 1.5rem;
+  font-weight: bold;
+  margin-bottom: 1rem;
+  color: #333;
+}
+
+.regional-summary-subtitle-main {
+  font-size: 1.2rem;
+  font-weight: bold;
+  margin-top: 1rem;
+  margin-bottom: 1rem;
+  color: #333;
+}
+
+.regional-summary-text {
+  margin: 1rem 0;
+  padding: 1rem;
+  background-color: #f9f9f9;
+  border-left: 4px solid #0066cc;
+  line-height: 1.8;
+  font-size: 0.95rem;
+}
+
+.regional-summary-table-title {
+  font-size: 1.1rem;
+  font-weight: bold;
+  margin-top: 2rem;
+  margin-bottom: 0.5rem;
+  color: #333;
+}
+
+.regional-summary-subtitle {
+  font-size: 0.9rem;
+  color: #666;
+  margin-bottom: 1.5rem;
+}
+
+.regional-summary-table-wrapper {
+  overflow-x: auto;
+}
+
+.regional-summary-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.regional-summary-table thead {
+  background-color: #f5f5f5;
+}
+
+.regional-summary-table th {
+  padding: 0.75rem;
+  text-align: center;
+  font-weight: 600;
+  border: 1px solid #ddd;
+  white-space: nowrap;
+}
+
+.regional-summary-table td {
+  padding: 0.75rem;
+  text-align: center;
+  border: 1px solid #ddd;
+}
+
+.regional-summary-table tbody tr:nth-child(even) {
+  background-color: #f9f9f9;
+}
+
+.regional-summary-table tbody tr:hover {
+  background-color: #f0f0f0;
+}
+
+.region-name {
+  font-weight: 600;
+  text-align: left !important;
+  min-width: 80px;
+}
+
+.national-row {
+  background-color: #e8f4f8 !important;
+  font-weight: 600;
+}
+
+.national-label {
+  font-weight: 700;
+  color: #0066cc;
+}
+
+.positive {
+  color: #333;
+}
+
+.negative {
+  color: #d32f2f;
+  font-weight: 500;
+}
+
+@media (max-width: 768px) {
+  .regional-summary-table {
+    font-size: 0.8rem;
+  }
+  
+  .regional-summary-table th,
+  .regional-summary-table td {
+    padding: 0.5rem;
+  }
+}
+
